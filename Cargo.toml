@@ -1,0 +1,13 @@
+[package]
+name = "doom-rs"
+version = "0.1.0"
+edition = "2021"
+description = "A playable DOOM renderer and game prototype written in Rust"
+
+[dependencies]
+byteorder = "1.5"
+minifb = "0.27"
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["playsoundapi"] }
+
