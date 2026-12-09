@@ -8,6 +8,9 @@ A playable, DOOM-inspired first-person shooter prototype written in Rust. It rea
 
 - Software-rendered, textured 2.5D levels with BSP traversal
 - Enemy sprites with wall occlusion, hitscan pistol combat, pickups, health, and ammo
+- Working doors, lifts, switches, teleports, walk-over triggers, and tagged sectors
+- Keycards and skull keys that unlock matching locked doors and persist between maps
+- Damaging floors, light flicker/strobe, secret sectors, and the E1M8 boss trigger
 - Episode 1 map progression, including the E1M3 secret exit
 - Automap, classic status bar, and sound effects
 - Rust implementation with map and WAD parsing
@@ -42,8 +45,9 @@ On Windows, the executable is created at `target\\debug\\doom-rs.exe` (or `targe
 | --- | --- |
 | W / S | Move forward / backward |
 | A / D | Strafe left / right |
-| Left / Right or Q / E | Turn |
+| Left / Right | Turn |
 | Space | Fire |
+| E | Use doors, switches, and lifts (needs the matching key for locked doors) |
 | F | Advance when near an exit line |
 | Enter | Skip the exit after clearing all enemies |
 | Tab | Toggle the automap |

@@ -1,4 +1,4 @@
-use crate::map::{Map, Thing};
+use crate::map::{KeyColor, Keys, Map, Thing};
 use crate::patch::Picture;
 use crate::wad::Wad;
 use std::collections::HashMap;
@@ -28,7 +28,10 @@ pub struct Game {
     pub kills: usize,
     pub total: usize,
     pub message_timer: u16,
+    pub notification: Option<&'static str>,
+    pub keys: Keys,
     pub player_damage_cooldown: u16,
+    pub hazard_cooldown: u16,
     pub won: bool,
 }
 
@@ -53,19 +56,47 @@ fn monster_stats(kind: u16) -> Option<(i32, &'static str)> {
     }
 }
 
+fn is_pickup_kind(kind: u16) -> bool {
+    matches!(kind, 5 | 6 | 13 | 38 | 39 | 40 | 2007 | 2048 | 2011 | 2014)
+}
+
+/// Items use rotation frame 0, unlike monsters which start at frame 1.
+fn pickup_sprite_lump(kind: u16) -> Option<&'static str> {
+    match kind {
+        5 => Some("BKEYA0"),
+        6 => Some("YKEYA0"),
+        13 => Some("RKEYA0"),
+        38 => Some("BSKUA0"),
+        39 => Some("YSKUA0"),
+        40 => Some("RSKUA0"),
+        2007 => Some("CLIPA0"),
+        2048 => Some("AMMOA0"),
+        2011 => Some("STIMA0"),
+        2014 => Some("BON1A0"),
+        _ => None,
+    }
+}
+
 impl Game {
     pub fn new(map: &Map, wad: &Wad) -> Self {
         let mut enemies = Vec::new();
         let mut pickups = Vec::new();
         let mut sprites = HashMap::new();
         for thing in &map.things {
-            if matches!(thing.kind, 2007 | 2048 | 2011 | 2014) && thing.flags & 0x0007 != 0 {
+            if is_pickup_kind(thing.kind) && thing.flags & 0x0007 != 0 {
                 pickups.push(Pickup {
                     x: thing.x as f64,
                     y: thing.y as f64,
                     kind: thing.kind,
                     available: true,
                 });
+                if let Some(lump) = pickup_sprite_lump(thing.kind) {
+                    if let Some(data) = wad.get_lump(lump) {
+                        if let Ok(picture) = Picture::from_bytes(data) {
+                            sprites.insert(thing.kind, picture);
+                        }
+                    }
+                }
             }
             let Some((health, sprite)) = monster_stats(thing.kind) else {
                 continue;
@@ -130,13 +161,53 @@ impl Game {
             kills: 0,
             total,
             message_timer: 240,
+            notification: None,
+            keys: Keys::default(),
             player_damage_cooldown: 0,
+            hazard_cooldown: 0,
             won: false,
         }
     }
 
     pub fn all_dead(&self) -> bool {
         self.kills == self.total
+    }
+
+    /// True when the map contains bosses and every one of them is dead.
+    pub fn bosses_dead(&self) -> bool {
+        let mut has_boss = false;
+        for enemy in &self.enemies {
+            if enemy.kind == 3003 {
+                has_boss = true;
+                if enemy.alive {
+                    return false;
+                }
+            }
+        }
+        has_boss
+    }
+
+    /// Applies damage from nukage, slime, and the E1M8 exit floor.
+    pub fn apply_sector_damage(&mut self, map: &Map, x: f64, y: f64) -> bool {
+        if self.health <= 0 {
+            return false;
+        }
+        let (period, damage) = match map.sector_special_at(x, y) {
+            5 => (32, 10),
+            7 => (32, 5),
+            4 | 11 | 16 => (32, 20),
+            _ => {
+                self.hazard_cooldown = 0;
+                return false;
+            }
+        };
+        if self.hazard_cooldown > 0 {
+            self.hazard_cooldown -= 1;
+            return false;
+        }
+        self.hazard_cooldown = period;
+        self.health = (self.health - damage).max(0);
+        true
     }
 
     pub fn fire(&mut self, map: &Map, camera_x: f64, camera_y: f64, angle: f64) -> ShotResult {
@@ -170,6 +241,7 @@ impl Game {
                 enemy.alive = false;
                 self.kills += 1;
                 self.message_timer = 70;
+                self.notification = None;
                 ShotResult::Kill
             } else {
                 ShotResult::Hit
@@ -182,6 +254,9 @@ impl Game {
     pub fn tick(&mut self, map: &Map, player_x: f64, player_y: f64) {
         if self.message_timer > 0 {
             self.message_timer -= 1;
+            if self.message_timer == 0 {
+                self.notification = None;
+            }
         }
         if self.health <= 0 {
             return;
@@ -204,6 +279,21 @@ impl Game {
                     }
                     2011 if self.health < 100 => {
                         self.health = (self.health + 25).min(100);
+                        true
+                    }
+                    5 | 38 => {
+                        self.keys.grant(KeyColor::Blue);
+                        self.notification = Some("PICKED UP THE BLUE KEY");
+                        true
+                    }
+                    6 | 39 => {
+                        self.keys.grant(KeyColor::Yellow);
+                        self.notification = Some("PICKED UP THE YELLOW KEY");
+                        true
+                    }
+                    13 | 40 => {
+                        self.keys.grant(KeyColor::Red);
+                        self.notification = Some("PICKED UP THE RED KEY");
                         true
                     }
                     _ => false,
@@ -263,9 +353,11 @@ impl Game {
     pub fn advance_level(&mut self, map: &Map, wad: &Wad) {
         let health = self.health;
         let ammo = self.ammo;
+        let keys = self.keys;
         *self = Self::new(map, wad);
         self.health = health;
         self.ammo = ammo;
+        self.keys = keys;
     }
 }
 
@@ -294,6 +386,32 @@ mod tests {
         assert_eq!(game.health, 47);
         assert_eq!(game.ammo, 6);
         assert_eq!(game.kills, 0);
+    }
+
+    #[test]
+    fn key_pickups_fill_the_inventory_and_carry_between_levels() {
+        let path = if std::path::Path::new("DOOM1.WAD").exists() {
+            "DOOM1.WAD"
+        } else {
+            "../DOOM1.WAD"
+        };
+        let wad = Wad::open(path).expect("open test WAD");
+        let map = Map::load(&wad, "E1M2").expect("load E1M2");
+        let key = map
+            .things
+            .iter()
+            .find(|thing| thing.kind == 13)
+            .expect("E1M2 has a red keycard");
+        let mut game = Game::new(&map, &wad);
+        game.tick(&map, key.x as f64, key.y as f64);
+        assert!(game.keys.red, "walking over the red key should grant it");
+
+        let next = Map::load(&wad, "E1M3").expect("load E1M3");
+        game.advance_level(&next, &wad);
+        assert!(
+            game.keys.red,
+            "keys should stay in the inventory when changing levels"
+        );
     }
 
     #[test]

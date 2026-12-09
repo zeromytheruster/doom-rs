@@ -241,9 +241,74 @@ impl Renderer {
         }
     }
 
+    pub fn draw_pickups(
+        &mut self,
+        camera: &Camera,
+        game: &Game,
+        palette: &Palette,
+        colormap: &Colormap,
+    ) {
+        let focal = CENTER_X as f64 / (std::f64::consts::FRAC_PI_4).tan();
+        let mut order: Vec<usize> = game
+            .pickups
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.available && game.sprites.contains_key(&p.kind))
+            .map(|(i, _)| i)
+            .collect();
+        order.sort_by(|&a, &b| {
+            let distance = |p: &crate::game::Pickup| (p.x - camera.x).hypot(p.y - camera.y);
+            distance(&game.pickups[b]).total_cmp(&distance(&game.pickups[a]))
+        });
+        for index in order {
+            let pickup = &game.pickups[index];
+            let dx = pickup.x - camera.x;
+            let dy = pickup.y - camera.y;
+            let distance = dx.hypot(dy);
+            let delta =
+                (dy.atan2(dx).to_degrees() - camera.angle + 180.0).rem_euclid(360.0) - 180.0;
+            if distance < 8.0 || delta.abs() > 48.0 {
+                continue;
+            }
+            let depth = distance * delta.to_radians().cos();
+            if depth <= 0.0 {
+                continue;
+            }
+            let center_x = (CENTER_X as f64 - delta.to_radians().tan() * focal).round() as i32;
+            let scale = focal / depth;
+            let pic = &game.sprites[&pickup.kind];
+            let draw_width = (pic.width as f64 * scale).round().max(1.0) as i32;
+            let draw_height = (pic.height as f64 * scale).round().max(1.0) as i32;
+            if draw_width > SCREEN_WIDTH as i32 * 2 || draw_height > SCREEN_HEIGHT as i32 * 2 {
+                continue;
+            }
+            let left = center_x - draw_width / 2;
+            let bottom = CENTER_Y + (camera.z * scale).round() as i32;
+            let top = bottom - draw_height;
+            let shade = ((31.0 - 18.0 + distance / 100.0).clamp(0.0, 31.0)) as usize;
+            for sy in top.max(0)..(top + draw_height).min(SCREEN_HEIGHT as i32) {
+                let py =
+                    ((sy - top) as usize * pic.height / draw_height as usize).min(pic.height - 1);
+                for sx in left.max(0)..(left + draw_width).min(SCREEN_WIDTH as i32) {
+                    let px =
+                        ((sx - left) as usize * pic.width / draw_width as usize).min(pic.width - 1);
+                    if let Some(color) = pic.pixels[py * pic.width + px] {
+                        let pixel = sy as usize * SCREEN_WIDTH + sx as usize;
+                        if depth >= self.depth_buffer[pixel] {
+                            continue;
+                        }
+                        let shaded = colormap.shade(shade, color);
+                        self.framebuffer[pixel] = palette.get_color(0, shaded);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn draw_game_overlay(
         &mut self,
         game: &Game,
+        map: &Map,
         level: &str,
         at_exit: bool,
         palette: &Palette,
@@ -251,13 +316,35 @@ impl Renderer {
         self.draw_number(10, 181, game.ammo.max(0) as usize, palette);
         self.draw_number(61, 181, game.health.max(0) as usize, palette);
         self.draw_number(116, 181, game.kills, palette);
-        let progress = format!("{level} KILLS {}/{}", game.kills, game.total);
+        let progress = if map.secrets_total > 0 {
+            format!(
+                "{level} KILLS {}/{}  SECRETS {}/{}",
+                game.kills, game.total, map.secrets_found, map.secrets_total
+            )
+        } else {
+            format!("{level} KILLS {}/{}", game.kills, game.total)
+        };
         self.draw_text(8, 5, &progress, 0xFFFFD050);
+        let mut key_x = 190;
+        if game.keys.blue {
+            self.draw_text(key_x, 181, "B", 0xFF4A6AFF);
+            key_x += 8;
+        }
+        if game.keys.yellow {
+            self.draw_text(key_x, 181, "Y", 0xFFFFD040);
+            key_x += 8;
+        }
+        if game.keys.red {
+            self.draw_text(key_x, 181, "R", 0xFFFF5050);
+        }
+        if let Some(note) = game.notification {
+            self.draw_text(8, 14, note, 0xFFFFD050);
+        }
         if game.message_timer > 0 || game.health <= 0 || game.all_dead() || at_exit || game.won {
-            let message = if game.health <= 0 {
-                "YOU DIED - R TO RESTART"
-            } else if game.won {
+            let message = if game.won {
                 "EPISODE CLEARED - WELL DONE MARINE"
+            } else if game.health <= 0 {
+                "YOU DIED - R TO RESTART"
             } else if at_exit {
                 "EXIT FOUND - PRESS F TO ADVANCE"
             } else if game.all_dead() {
@@ -267,7 +354,7 @@ impl Renderer {
             } else {
                 "CLEAR THE BASE. FIND THE EXIT."
             };
-            self.draw_text(8, 14, message, 0xFFFFFFFF);
+            self.draw_text(8, 23, message, 0xFFFFFFFF);
         }
     }
 
@@ -1295,7 +1382,7 @@ mod tests {
             "Visible enemies should draw in front of open space"
         );
         renderer.draw_classic_hud(&wad, &palette);
-        renderer.draw_game_overlay(&game, "E1M1", false, &palette);
+        renderer.draw_game_overlay(&game, &map, "E1M1", false, &palette);
         let starting_ammo = game.ammo;
         assert_eq!(
             game.fire(&map, camera.x, camera.y, camera.angle),
